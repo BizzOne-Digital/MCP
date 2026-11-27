@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
+import { randomInt } from "node:crypto";
 import { connectMongoose } from "@/lib/mongodb";
 import { getMcpAdminModel } from "@/models/mcp-admin";
 import { getPasswordOtpModel } from "@/models/password-otp";
 import { sendOtpEmail } from "@/lib/mail";
+import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 const bodySchema = z.object({ email: z.string().email() });
 
@@ -17,16 +19,20 @@ export async function POST(request: Request) {
   }
 
   const email = body.email.toLowerCase().trim();
+  const ipLimit = rateLimit(`forgot-ip:${clientIp(request)}`, 10, 15 * 60_000);
+  const emailLimit = rateLimit(`forgot:${email}`, 3, 15 * 60_000);
+  if (!ipLimit.ok || !emailLimit.ok) {
+    return tooManyRequests(Math.max(ipLimit.retryAfterSec, emailLimit.retryAfterSec));
+  }
+
   await connectMongoose();
   const admin = await getMcpAdminModel().findOne({ email });
   if (!admin) {
-    return NextResponse.json(
-      { error: "No account found with this email" },
-      { status: 404 }
-    );
+    // Same response as success so the form cannot be used to discover accounts.
+    return NextResponse.json({ ok: true });
   }
 
-  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  const otp = String(randomInt(100000, 1000000));
   const otpHash = await bcrypt.hash(otp, 10);
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 

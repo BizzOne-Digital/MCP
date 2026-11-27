@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { guard } from "@/lib/guard";
+import mongoose from "mongoose";
 import { z } from "zod";
 import { connectMongoose } from "@/lib/mongodb";
 import { getSiteModel } from "@/models/site";
@@ -15,7 +17,12 @@ export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const g = await guard("openRestaurantDashboard");
+  if (g.error) return g.error;
   const { id } = await context.params;
+  if (!mongoose.isValidObjectId(id)) {
+    return NextResponse.json({ error: "Site not found" }, { status: 404 });
+  }
   await connectMongoose();
   const site = await getSiteModel().findById(id);
   if (!site) {
@@ -46,7 +53,12 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const g = await guard("admin");
+  if (g.error) return g.error;
   const { id } = await context.params;
+  if (!mongoose.isValidObjectId(id)) {
+    return NextResponse.json({ error: "Site not found" }, { status: 404 });
+  }
   let body: z.infer<typeof bodySchema>;
   try {
     body = bodySchema.parse(await request.json());

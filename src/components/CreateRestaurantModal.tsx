@@ -24,6 +24,7 @@ export function CreateRestaurantModal({
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [warning, setWarning] = useState("");
 
   if (!open) return null;
 
@@ -49,13 +50,17 @@ export function CreateRestaurantModal({
           adminPassword: password,
         }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as { error?: string; warning?: string };
       if (!res.ok) {
         setError(data.error ?? "Could not create restaurant");
         return;
       }
       onCreated();
-      onClose();
+      if (data.warning) {
+        setWarning(data.warning);
+      } else {
+        onClose();
+      }
       setFullName("");
       setBusinessName("");
       setContact("");
@@ -78,6 +83,30 @@ export function CreateRestaurantModal({
             <X className="h-5 w-5" />
           </button>
         </div>
+        {warning ? (
+          <div className="space-y-4 p-6">
+            <p className="text-sm font-medium text-gray-800">
+              Restaurant created, but its admin login was not set.
+            </p>
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{warning}</p>
+            <p className="text-sm text-gray-500">
+              Open the restaurant&apos;s Details and use &quot;Update credentials&quot; once the
+              database admin user exists.
+            </p>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setWarning("");
+                  onClose();
+                }}
+                className="rounded-lg bg-[var(--mo-teal)] px-6 py-2 text-sm font-medium text-gray-800"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={submit} className="space-y-4 p-6">
           {[
             { label: "FULL NAME *", value: fullName, set: setFullName },
@@ -158,6 +187,7 @@ export function CreateRestaurantModal({
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ShoppingCart } from "lucide-react";
+import { usePrefs } from "@/lib/prefs";
 
 type Stats = {
   totalOrders: number;
@@ -31,6 +32,7 @@ const ranges = [
 ];
 
 export default function DashboardPage() {
+  const { money, dateTime, currency } = usePrefs();
   const [days, setDays] = useState(0);
   const [stats, setStats] = useState<Stats | null>(null);
 
@@ -103,7 +105,7 @@ export default function DashboardPage() {
         <div className="min-w-0 overflow-hidden rounded-xl border border-[var(--mo-border)] bg-white p-6 shadow-sm lg:col-span-2">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 className="font-medium">Sales (USD)</h2>
+              <h2 className="font-medium">Sales ({currency})</h2>
               <p className="text-xs text-gray-500">
                 {days === 0 ? "ALL PAID ORDERS (by week)" : `LAST ${days} DAYS`}
               </p>
@@ -111,10 +113,10 @@ export default function DashboardPage() {
             <div className="shrink-0 text-right text-sm">
               <p className="text-gray-500">AVERAGE VALUE</p>
               <p className="font-semibold">
-                $ {(stats?.averageOrderValue ?? 0).toFixed(2)}
+                {money(stats?.averageOrderValue ?? 0)}
               </p>
               <p className="mt-1 text-gray-500">TOTAL</p>
-              <p className="font-semibold">$ {(stats?.totalSales ?? 0).toFixed(2)}</p>
+              <p className="font-semibold">{money(stats?.totalSales ?? 0)}</p>
             </div>
           </div>
           <div className="min-w-0 overflow-x-auto pb-1">
@@ -132,7 +134,7 @@ export default function DashboardPage() {
                   <div
                     className="w-full min-h-[8px] rounded-t bg-[var(--mo-teal)]"
                     style={{ height: `${Math.max(8, (d.total / maxSales) * 120)}px` }}
-                    title={`$${d.total.toFixed(2)}`}
+                    title={money(d.total)}
                   />
                   <span className="max-w-[2.25rem] truncate text-center text-[9px] leading-tight text-gray-400">
                     {new Date(d.date).toLocaleDateString(undefined, {
@@ -174,8 +176,7 @@ export default function DashboardPage() {
             </p>
           </div>
           <span className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700">
-            Total: {stats?.totalOrders ?? 0} orders · $
-            {(stats?.totalSales ?? 0).toFixed(2)}
+            Total: {stats?.totalOrders ?? 0} orders · {money(stats?.totalSales ?? 0)}
           </span>
         </div>
         <div className="max-h-[520px] overflow-auto">
@@ -215,10 +216,10 @@ export default function DashboardPage() {
                       {o.customerEmail}
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 text-gray-600">
-                      {new Date(o.createdAt).toLocaleString()}
+                      {dateTime(o.createdAt)}
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 font-medium md:pr-6">
-                      $ {o.total.toFixed(2)}
+                      {money(o.total)}
                     </td>
                   </tr>
                 ))

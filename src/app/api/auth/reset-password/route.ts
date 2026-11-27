@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { connectMongoose } from "@/lib/mongodb";
 import { getMcpAdminModel } from "@/models/mcp-admin";
 import { getPasswordOtpModel } from "@/models/password-otp";
+import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 const bodySchema = z.object({
   email: z.string().email(),
@@ -20,6 +21,9 @@ export async function POST(request: Request) {
   }
 
   const email = body.email.toLowerCase().trim();
+  const limit = rateLimit(`reset-ip:${clientIp(request)}`, 20, 15 * 60_000);
+  if (!limit.ok) return tooManyRequests(limit.retryAfterSec);
+
   await connectMongoose();
 
   const record = await getPasswordOtpModel().findOne({ email }).sort({ createdAt: -1 });
@@ -27,8 +31,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "OTP expired or invalid" }, { status: 400 });
   }
 
+  if ((record.attempts ?? 0) >= 5) {
+    await getPasswordOtpModel().deleteMany({ email });
+    return NextResponse.json(
+      { error: "Too many attempts. Request a new OTP." },
+      { status: 429 }
+    );
+  }
+
   const validOtp = await bcrypt.compare(body.otp, record.otpHash);
   if (!validOtp) {
+    await getPasswordOtpModel().updateOne({ _id: record._id }, { $inc: { attempts: 1 } });
     return NextResponse.json({ error: "Invalid OTP" }, { status: 400 });
   }
 

@@ -8,14 +8,26 @@ type Order = { id: string; siteId: string };
 export function PaidOrderNotifier() {
   const seenRef = useRef<Set<string>>(new Set());
   const readyRef = useRef(false);
+  const sinceRef = useRef<string | null>(null);
 
   useEffect(() => {
     async function poll(notify: boolean) {
       try {
-        const res = await fetch("/api/orders", { credentials: "include" });
+        const res = await fetch(
+          sinceRef.current
+            ? `/api/orders?since=${encodeURIComponent(sinceRef.current)}`
+            : "/api/orders",
+          { credentials: "include" }
+        );
         if (!res.ok) return;
-        const data = (await res.json()) as { orders?: Order[] };
+        const data = (await res.json()) as { orders?: Order[]; fetchedAt?: string };
         const orders = data.orders ?? [];
+        // Next polls only ask for orders newer than 2 minutes before this fetch.
+        if (data.fetchedAt) {
+          sinceRef.current = new Date(
+            new Date(data.fetchedAt).getTime() - 120_000
+          ).toISOString();
+        }
 
         if (!readyRef.current) {
           for (const o of orders) {

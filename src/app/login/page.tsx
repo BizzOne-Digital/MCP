@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Eye, EyeOff, LogIn } from "lucide-react";
 import { AuthShell } from "@/components/AuthShell";
+import { homePathFor, type SessionUser } from "@/lib/permissions";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -30,7 +31,12 @@ export default function LoginPage() {
         setError(data.error ?? "Invalid email or password");
         return;
       }
-      router.replace("/dashboard");
+      // Land on the first page this user is allowed to open.
+      const acc = await fetch("/api/account", { credentials: "include" });
+      const me = acc.ok
+        ? ((await acc.json()) as Pick<SessionUser, "role" | "permissions">)
+        : null;
+      router.replace(homePathFor(me));
     } catch {
       setError("Could not reach server");
     } finally {

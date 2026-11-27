@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Save } from "lucide-react";
+import { setCachedPrefs } from "@/lib/prefs";
 
 const TIMEZONES = ["Asia/Karachi", "America/Toronto", "America/New_York", "UTC"];
 const CURRENCIES = ["USD", "CAD", "PKR", "GBP"];
@@ -31,7 +32,10 @@ export default function AccountPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ timezone, currency }),
     });
-    if (res.ok) setMsg("Changes saved.");
+    if (res.ok) {
+      setCachedPrefs({ timezone, currency });
+      setMsg("Changes saved.");
+    }
     else setMsg("Could not save.");
   }
 

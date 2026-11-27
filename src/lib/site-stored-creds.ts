@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { connectMongoose } from "@/lib/mongodb";
+import { decryptSecret, encryptSecret } from "@/lib/secret-box";
 
 export type StoredAdminCreds = {
   email?: string;
@@ -20,7 +21,7 @@ export async function getStoredAdminCreds(
       typeof doc?.storedAdminEmail === "string" ? doc.storedAdminEmail : undefined,
     password:
       typeof doc?.storedAdminPassword === "string"
-        ? doc.storedAdminPassword
+        ? decryptSecret(doc.storedAdminPassword)
         : undefined,
   };
 }
@@ -36,7 +37,7 @@ export async function setStoredAdminCreds(
     {
       $set: {
         storedAdminEmail: email,
-        storedAdminPassword: password,
+        storedAdminPassword: encryptSecret(password),
       },
     }
   );

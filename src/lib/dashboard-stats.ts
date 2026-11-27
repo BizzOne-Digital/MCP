@@ -91,7 +91,7 @@ function customerStats(orders: UnifiedOrder[]) {
 
 export async function getDashboardStats(days = 7): Promise<DashboardStats> {
   await connectMongoose();
-  const sites = await getSiteModel().find({ isActive: true }).lean();
+  const sites = await getSiteModel().find({ isActive: true, isArchived: { $ne: true } }).lean();
   const allPaid = await fetchAllPaidOrders(sites);
 
   const inRange = filterByRange(allPaid, days);

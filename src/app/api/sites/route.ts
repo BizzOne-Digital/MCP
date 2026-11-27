@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { guard } from "@/lib/guard";
+import { can } from "@/lib/permissions";
 import { z } from "zod";
 import { connectMongoose } from "@/lib/mongodb";
 import { slugFromName } from "@/lib/slug";
@@ -26,9 +28,20 @@ const createSchema = z.object({
 });
 
 export async function GET() {
+  const g = await guard("restaurantList");
+  if (g.error) return g.error;
   try {
     await connectMongoose();
-    const sites = await getSiteModel().find({}).sort({ name: 1 }).lean();
+    const docs = await getSiteModel().find({}).sort({ name: 1 }).lean();
+    // Never send stored admin passwords (even encrypted) to the browser list.
+    const canSeeArchived = can(g.user, "viewArchived");
+    const sites = docs
+      .filter((d) => canSeeArchived || !d.isArchived)
+      .map((d) => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { storedAdminPassword, ...rest } = d;
+      return rest;
+      });
     return NextResponse.json({ sites });
   } catch (err) {
     console.error("GET /api/sites failed:", err);
@@ -37,6 +50,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const g = await guard("createRestaurant");
+  if (g.error) return g.error;
   let body: z.infer<typeof createSchema>;
   try {
     body = createSchema.parse(await request.json());
@@ -60,16 +75,21 @@ export async function POST(request: Request) {
       databaseName,
     });
 
+    let warning: string | undefined;
     if (adminEmail && adminPassword) {
       try {
         await updateSiteAdminCredentials(site, adminEmail, adminPassword);
         await setStoredAdminCreds(String(site._id), adminEmail, adminPassword);
       } catch (credErr) {
         console.error("Admin creds on create failed:", credErr);
+        warning =
+          credErr instanceof Error
+            ? credErr.message
+            : "Admin login could not be set for this restaurant.";
       }
     }
 
-    return NextResponse.json({ site }, { status: 201 });
+    return NextResponse.json({ site, warning }, { status: 201 });
   } catch (err) {
     const code = (err as { code?: number }).code;
     if (code === 11000) {

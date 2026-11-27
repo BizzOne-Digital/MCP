@@ -23,6 +23,10 @@ const siteSchema = new Schema(
     contactPhone: { type: String },
     country: { type: String, default: "United States" },
     isActive: { type: Boolean, default: true },
+    orderingEnabled: { type: Boolean, default: true },
+    isArchived: { type: Boolean, default: false },
+    liveDate: { type: Date },
+    dashboardUrl: { type: String, trim: true },
   },
   { timestamps: true }
 );
