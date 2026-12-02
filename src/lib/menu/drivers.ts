@@ -35,6 +35,7 @@ type Col = {
   findOne(f?: Doc, o?: Doc): Promise<Doc | null>;
   insertOne(d: Doc): Promise<{ insertedId: unknown }>;
   updateOne(f: Doc, u: Doc, o?: Doc): Promise<{ matchedCount: number }>;
+  updateMany(f: Doc, u: Doc, o?: Doc): Promise<{ matchedCount: number }>;
   deleteOne(f: Doc): Promise<{ deletedCount: number }>;
   countDocuments(f?: Doc): Promise<number>;
 };
@@ -52,7 +53,8 @@ export type SnapshotConfig = {
 export type DriverLayout =
   | ({ kind: "snapshot" } & SnapshotConfig)
   | { kind: "category-docs"; hasTimestamps: boolean; hasVersion: boolean }
-  | { kind: "split"; mirror: SnapshotConfig | null };
+  | { kind: "split"; mirror: SnapshotConfig | null }
+  | { kind: "string-category"; hasTimestamps: boolean; hasVersion: boolean };
 
 type CatRec = { id: string; name: string; sortOrder: number };
 type ItemRec = {
@@ -63,8 +65,10 @@ type ItemRec = {
   price: number;
   image: string;
   sortOrder: number;
+  /** Only on layouts that have an availability flag. */
+  isAvailable?: boolean;
 };
-type NewItem = Pick<ItemRec, "name" | "description" | "price" | "image" | "sortOrder">;
+type NewItem = Pick<ItemRec, "name" | "description" | "price" | "image" | "sortOrder" | "isAvailable">;
 type ItemPatch = Partial<NewItem> & { newCatId?: string };
 
 interface Primitive {
@@ -489,6 +493,124 @@ class SplitPrimitive implements Primitive {
 }
 
 /* ------------------------------------------------------------------ */
+/* string-category (menuitems only; category is a text field)          */
+/* ------------------------------------------------------------------ */
+
+/** A category's id is its name, URL-safe, so ids can travel in API paths. */
+const encodeCat = (name: string) => Buffer.from(name, "utf8").toString("base64url");
+function decodeCat(id: string): string | null {
+  try {
+    const name = Buffer.from(id, "base64url").toString("utf8");
+    return name && encodeCat(name) === id ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+class StringCategoryPrimitive implements Primitive {
+  constructor(private conn: Conn, private cfg: { hasTimestamps: boolean; hasVersion: boolean }) {}
+
+  private get c() {
+    return col(this.conn, "menuitems");
+  }
+  private touch($set: Doc) {
+    if (this.cfg.hasTimestamps) $set.updatedAt = new Date();
+  }
+
+  async list() {
+    const docs = await this.c.find({}).sort({ _id: 1 }).toArray();
+    const order = new Map<string, number>();
+    const items: ItemRec[] = [];
+    docs.forEach((d, i) => {
+      const name = str(d.category);
+      if (!order.has(name)) order.set(name, order.size);
+      items.push({
+        id: String(d._id),
+        catId: encodeCat(name),
+        name: str(d.name),
+        description: str(d.description),
+        price: num(d.price),
+        image: str(d.image),
+        sortOrder: i,
+        isAvailable: d.isAvailable !== false,
+      });
+    });
+    const cats: CatRec[] = [...order.entries()].map(([name, sortOrder]) => ({ id: encodeCat(name), name, sortOrder }));
+    return { cats, items };
+  }
+
+  // A category has no record of its own; it exists once an item uses it.
+  async addCategory(name: string) {
+    return encodeCat(name);
+  }
+
+  async patchCategory(id: string, p: { name?: string }) {
+    const from = decodeCat(id);
+    if (!from || p.name === undefined) return;
+    const $set: Doc = { category: p.name };
+    this.touch($set);
+    await this.c.updateMany({ category: from }, { $set });
+  }
+
+  async removeCategory() {
+    /* only reachable for a category with no items, which has no stored data */
+  }
+
+  async addItem(catId: string, rec: NewItem) {
+    const category = decodeCat(catId);
+    if (!category) throw new MenuError("Category not found", 404);
+    const doc: Doc = {
+      name: rec.name,
+      description: rec.description,
+      price: rec.price,
+      category,
+      image: rec.image,
+      isAvailable: rec.isAvailable ?? true,
+    };
+    if (this.cfg.hasTimestamps) {
+      const now = new Date();
+      doc.createdAt = now;
+      doc.updatedAt = now;
+    }
+    if (this.cfg.hasVersion) doc.__v = 0;
+    try {
+      return String((await this.c.insertOne(doc)).insertedId);
+    } catch (err) {
+      if ((err as { code?: number }).code === 11000) {
+        throw new MenuError("This category already has an item with that name.", 409);
+      }
+      throw err;
+    }
+  }
+
+  async patchItem(id: string, _catId: string, p: ItemPatch) {
+    const $set: Doc = {};
+    for (const k of ["name", "description", "price", "image", "isAvailable"] as const) {
+      if (p[k] !== undefined) $set[k] = p[k];
+    }
+    if (p.newCatId) {
+      const category = decodeCat(p.newCatId);
+      if (!category) throw new MenuError("Category not found", 404);
+      $set.category = category;
+    }
+    if (Object.keys($set).length === 0) return;
+    this.touch($set);
+    try {
+      await this.c.updateOne({ _id: toOid(id, "Item") }, { $set });
+    } catch (err) {
+      if ((err as { code?: number }).code === 11000) {
+        throw new MenuError("This category already has an item with that name.", 409);
+      }
+      throw err;
+    }
+  }
+
+  async removeItem(id: string) {
+    await this.c.deleteOne({ _id: toOid(id, "Item") });
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Detection                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -531,6 +653,23 @@ async function snapshotConfig(
 }
 
 export async function detectDriverLayout(conn: Conn, names: Set<string>): Promise<DriverLayout | null> {
+  // 0) menuitems only, category kept as text on each item
+  if (names.has("menuitems") && !names.has("categories") && !names.has("menucategories")) {
+    const items = await col(conn, "menuitems").find({}).limit(1000).toArray();
+    const ok =
+      items.length > 0 &&
+      items.every(
+        (i) =>
+          typeof i.name === "string" &&
+          typeof i.price === "number" &&
+          typeof i.category === "string" &&
+          i.category.trim() !== "" &&
+          !/^[a-f0-9]{24}$/i.test(i.category)
+      );
+    if (ok) return { kind: "string-category", hasTimestamps: !!items[0].createdAt, hasVersion: "__v" in items[0] };
+    return null;
+  }
+
   // 1) categories + products with string ids
   if (names.has("categories") && names.has("products")) {
     const cs = await col(conn, "categories").find({}).toArray();
@@ -614,18 +753,26 @@ function withLock<T>(conn: Conn, fn: () => Promise<T>): Promise<T> {
 function primitiveFor(conn: Conn, layout: DriverLayout): Primitive {
   if (layout.kind === "snapshot") return new SnapshotPrimitive(conn, layout);
   if (layout.kind === "category-docs") return new CategoryDocPrimitive(conn, layout);
+  if (layout.kind === "string-category") return new StringCategoryPrimitive(conn, layout);
   return new SplitPrimitive(conn, layout.mirror ? new SnapshotPrimitive(conn, layout.mirror) : null);
+}
+
+/** On layouts where categories live only on items, a brand-new category id is valid before any item uses it. */
+function categoryKnown(layout: DriverLayout, cats: CatRec[], id: string): boolean {
+  if (cats.some((c) => c.id === id)) return true;
+  return layout.kind === "string-category" && decodeCat(id) !== null;
 }
 
 export function driverFeatures(layout: DriverLayout): MenuFeatures {
   return {
     description: true,
     image: true,
-    availability: false,
+    availability: layout.kind === "string-category",
     categoryActive: false,
     categoryDescription: false,
-    categorySort: layout.kind !== "snapshot",
+    categorySort: layout.kind === "category-docs" || layout.kind === "split",
     optionGroups: false,
+    categoryFromItems: layout.kind === "string-category",
   };
 }
 
@@ -651,7 +798,7 @@ export async function driverRead(conn: Conn, layout: DriverLayout) {
       price: i.price,
       categoryId: i.catId,
       image: i.image,
-      isAvailable: true,
+      isAvailable: i.isAvailable !== false,
       sortOrder: i.sortOrder,
       optionGroups: null,
     }))
@@ -692,7 +839,7 @@ async function runUpdateCategory(conn: Conn, layout: DriverLayout, id: string, i
     }
     patch.name = name;
   }
-  if (input.sortOrder !== undefined && layout.kind !== "snapshot") patch.sortOrder = input.sortOrder;
+  if (input.sortOrder !== undefined && (layout.kind === "category-docs" || layout.kind === "split")) patch.sortOrder = input.sortOrder;
   await p.patchCategory(id, patch);
 }
 
@@ -723,7 +870,7 @@ async function runCreateItem(conn: Conn, layout: DriverLayout, input: ItemInput)
   const price = validatePrice(input.price);
   const p = primitiveFor(conn, layout);
   const { cats, items } = await p.list();
-  if (!cats.some((c) => c.id === input.categoryId)) throw new MenuError("Category not found", 404);
+  if (!categoryKnown(layout, cats, input.categoryId)) throw new MenuError("Category not found", 404);
   const inCat = items.filter((i) => i.catId === input.categoryId);
   if (inCat.some((i) => i.name.toLowerCase() === name.toLowerCase())) {
     throw new MenuError("This category already has an item with that name.", 409);
@@ -735,6 +882,7 @@ async function runCreateItem(conn: Conn, layout: DriverLayout, input: ItemInput)
     price,
     image: input.image?.trim() ?? "",
     sortOrder,
+    isAvailable: input.isAvailable,
   });
 }
 
@@ -756,8 +904,9 @@ async function runUpdateItem(conn: Conn, layout: DriverLayout, id: string, input
   if (input.price !== undefined) patch.price = validatePrice(input.price);
   if (input.description !== undefined) patch.description = input.description.trim();
   if (input.image !== undefined) patch.image = input.image.trim();
+  if (input.isAvailable !== undefined && layout.kind === "string-category") patch.isAvailable = input.isAvailable;
   if (input.categoryId !== undefined && input.categoryId !== current.catId) {
-    if (!cats.some((c) => c.id === input.categoryId)) throw new MenuError("Category not found", 404);
+    if (!categoryKnown(layout, cats, input.categoryId)) throw new MenuError("Category not found", 404);
     patch.newCatId = input.categoryId;
     const inNew = items.filter((i) => i.catId === input.categoryId);
     patch.sortOrder = inNew.length ? Math.max(...inNew.map((i) => i.sortOrder)) + 1 : 0;

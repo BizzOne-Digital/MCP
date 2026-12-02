@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import {
   ChevronRight,
@@ -26,6 +26,7 @@ type Features = {
   categoryDescription: boolean;
   categorySort: boolean;
   optionGroups: boolean;
+  categoryFromItems: boolean;
 };
 
 type MenuData = {
@@ -143,6 +144,12 @@ export default function RestaurantMenuPage() {
   const [confirm, setConfirm] = useState<null | { kind: "category" | "item"; id: string; name: string }>(null);
   const [copyCat, setCopyCat] = useState<MenuCategory | null>(null);
   const [preview, setPreview] = useState(false);
+  // Restaurants that keep categories only on their items: a new category lives here until its first item is saved.
+  const [pending, setPending] = useState<{ id: string; name: string }[]>([]);
+  const pendingIds = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    pendingIds.current = new Set(pending.map((p) => p.id));
+  }, [pending]);
 
   const flash = useCallback((kind: "ok" | "err", text: string) => {
     setToast({ kind, text });
@@ -159,7 +166,10 @@ export default function RestaurantMenuPage() {
       }
       setData(json);
       setLoadError("");
-      setSelectedCat((cur) => (json.categories.some((c) => c.id === cur) ? cur : (json.categories[0]?.id ?? "")));
+      setSelectedCat((cur) =>
+        json.categories.some((c) => c.id === cur) || pendingIds.current.has(cur) ? cur : (json.categories[0]?.id ?? "")
+      );
+      setPending((cur) => cur.filter((p) => !json.categories.some((c) => c.id === p.id)));
     } catch {
       setLoadError("Could not reach the server.");
     } finally {
@@ -204,7 +214,14 @@ export default function RestaurantMenuPage() {
     if (ok) setOrdering(next);
   }
 
-  const categories = useMemo(() => data?.categories ?? [], [data]);
+  const categories = useMemo(() => {
+    const saved = data?.categories ?? [];
+    const extra: MenuCategory[] = pending
+      .filter((p) => !saved.some((c) => c.id === p.id))
+      .map((p, i) => ({ id: p.id, name: p.name, description: "", sortOrder: 1_000_000 + i, isActive: true, itemCount: 0 }));
+    return [...saved, ...extra];
+  }, [data, pending]);
+  const isPending = (cid: string) => pending.some((p) => p.id === cid) && !(data?.categories ?? []).some((c) => c.id === cid);
   const items = useMemo(() => data?.items ?? [], [data]);
   const features = data?.features;
   const currentCat = categories.find((c) => c.id === selectedCat);
@@ -218,6 +235,13 @@ export default function RestaurantMenuPage() {
   }
   async function doDelete() {
     if (!confirm) return;
+    if (confirm.kind === "category" && isPending(confirm.id)) {
+      setPending((cur) => cur.filter((p) => p.id !== confirm.id));
+      if (selectedCat === confirm.id) setSelectedCat(data?.categories[0]?.id ?? "");
+      setConfirm(null);
+      flash("ok", "Category removed.");
+      return;
+    }
     const path = `/api/sites/${id}/menu/${confirm.kind === "category" ? "categories" : "items"}/${confirm.id}`;
     const ok = await call("DELETE", path);
     setConfirm(null);
@@ -329,15 +353,19 @@ export default function RestaurantMenuPage() {
                   {features?.categoryActive ? (
                     <Switch on={c.isActive} onChange={() => void toggleCategory(c)} label={`Show ${c.name}`} />
                   ) : null}
-                  <IconBtn label="Edit category" onClick={() => setCatModal({ cat: c })}>
-                    <Settings className="h-5 w-5" />
-                  </IconBtn>
+                  {isPending(c.id) ? null : (
+                    <IconBtn label="Edit category" onClick={() => setCatModal({ cat: c })}>
+                      <Settings className="h-5 w-5" />
+                    </IconBtn>
+                  )}
                   <IconBtn label="View items" onClick={() => setSelectedCat(c.id)}>
                     <List className="h-5 w-5" />
                   </IconBtn>
-                  <IconBtn label="Copy to other restaurants" onClick={() => setCopyCat(c)}>
-                    <Copy className="h-5 w-5" />
-                  </IconBtn>
+                  {isPending(c.id) ? null : (
+                    <IconBtn label="Copy to other restaurants" onClick={() => setCopyCat(c)}>
+                      <Copy className="h-5 w-5" />
+                    </IconBtn>
+                  )}
                   <IconBtn label="Delete category" danger onClick={() => setConfirm({ kind: "category", id: c.id, name: c.name })}>
                     <Trash2 className="h-5 w-5" />
                   </IconBtn>
@@ -371,6 +399,11 @@ export default function RestaurantMenuPage() {
               <p className="px-5 py-8 text-center text-sm text-gray-500">No items in this category yet.</p>
             ) : null}
             {!currentCat ? <p className="px-5 py-8 text-center text-sm text-gray-500">Choose a category.</p> : null}
+            {currentCat && isPending(currentCat.id) ? (
+              <p className="px-5 pb-3 text-center text-xs text-amber-700">
+                This category is saved when you add its first item.
+              </p>
+            ) : null}
             {catItems.map((i) => (
               <div key={i.id} className="flex items-center justify-between gap-2 border-b border-gray-100 px-5 py-3">
                 <div className="min-w-0">
@@ -413,8 +446,14 @@ export default function RestaurantMenuPage() {
           cat={catModal.cat}
           features={features}
           onClose={() => setCatModal(null)}
-          onDone={async (msg) => {
+          onDone={async (msg, created) => {
             setCatModal(null);
+            if (created && features.categoryFromItems) {
+              setPending((cur) => [...cur.filter((p) => p.id !== created.id), created]);
+              setSelectedCat(created.id);
+              flash("ok", "Category ready. Add its first item to save it.");
+              return;
+            }
             flash("ok", msg);
             await load();
           }}
@@ -509,7 +548,7 @@ function CategoryModal({
   cat?: MenuCategory;
   features: Features;
   onClose: () => void;
-  onDone: (msg: string) => Promise<void>;
+  onDone: (msg: string, created?: { id: string; name: string }) => Promise<void>;
   onError: (m: string) => void;
 }) {
   const [name, setName] = useState(cat?.name ?? "");
@@ -540,7 +579,8 @@ function CategoryModal({
         setError(j.error ?? "Could not save.");
         return;
       }
-      await onDone(cat ? "Category updated." : "Category added.");
+      const j = cat ? null : ((await res.json().catch(() => null)) as { id?: string } | null);
+      await onDone(cat ? "Category updated." : "Category added.", j?.id ? { id: j.id, name: name.trim() } : undefined);
     } catch {
       onError("Could not reach the server.");
     } finally {

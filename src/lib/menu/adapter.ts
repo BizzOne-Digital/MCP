@@ -139,7 +139,7 @@ async function detectLayoutUncached(conn: Conn): Promise<LayoutResult> {
   const catCollection = ["categories", "menucategories"].find((n) => names.has(n));
   const itemCollection = ["menuitems"].find((n) => names.has(n));
 
-  if (!names.has("menuitems")) {
+  if (!(catCollection && itemCollection)) {
     const driver = await detectDriverLayout(conn, names);
     if (driver) return { ok: true, layout: driver };
   }
@@ -533,6 +533,7 @@ export function menuFeatures(layout: MenuLayout): MenuFeatures {
     categoryDescription: !!layout.cat.description,
     categorySort: !!layout.cat.sortOrder,
     optionGroups: layout.item.optionsGrouped,
+    categoryFromItems: false,
   };
 }
 

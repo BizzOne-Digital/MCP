@@ -64,6 +64,8 @@ export type MenuFeatures = {
   categoryDescription: boolean;
   categorySort: boolean;
   optionGroups: boolean;
+  /** Categories exist only as text on items (no category records): a new one is saved with its first item. */
+  categoryFromItems: boolean;
 };
 
 export class MenuError extends Error {
