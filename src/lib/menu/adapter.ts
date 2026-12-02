@@ -1,5 +1,34 @@
 import mongoose from "mongoose";
 import { slugFromName } from "@/lib/slug";
+import {
+  MenuError,
+  num,
+  str,
+  validatePrice,
+  type CategoryInput,
+  type CopyResult,
+  type Doc,
+  type ItemInput,
+  type MenuCategory,
+  type MenuFeatures,
+  type MenuItem,
+  type OptionGroup,
+} from "./types";
+import {
+  detectDriverLayout,
+  driverCreateCategory,
+  driverCreateItem,
+  driverDeleteCategory,
+  driverDeleteItem,
+  driverFeatures,
+  driverRead,
+  driverUpdateCategory,
+  driverUpdateItem,
+  type DriverLayout,
+} from "./drivers";
+
+export { MenuError };
+export type { CategoryInput, CopyResult, ItemInput, MenuCategory, MenuFeatures, MenuItem, OptionGroup };
 
 /**
  * Menu adapter for restaurant databases.
@@ -12,10 +41,10 @@ import { slugFromName } from "@/lib/slug";
  */
 
 type Conn = mongoose.Connection;
-type Doc = Record<string, unknown>;
 const ObjectId = mongoose.Types.ObjectId;
 
-export type MenuLayout = {
+export type FlatLayout = {
+  kind: "flat";
   catCollection: string;
   itemCollection: string;
   cat: {
@@ -45,47 +74,11 @@ export type MenuLayout = {
   hasVersion: boolean;
 };
 
+export type MenuLayout = FlatLayout | DriverLayout;
+
 export type LayoutResult =
   | { ok: true; layout: MenuLayout }
   | { ok: false; reason: string };
-
-export type OptionGroup = {
-  key: string;
-  label: string;
-  minSelect: number;
-  maxSelect: number;
-  isRequired: boolean;
-  options: { key: string; label: string; priceModifier: number; badge: string }[];
-};
-
-export type MenuCategory = {
-  id: string;
-  name: string;
-  description: string;
-  sortOrder: number;
-  isActive: boolean;
-  itemCount: number;
-};
-
-export type MenuItem = {
-  id: string;
-  name: string;
-  description: string;
-  price: number;
-  categoryId: string;
-  image: string;
-  isAvailable: boolean;
-  sortOrder: number;
-  optionGroups: OptionGroup[] | null;
-};
-
-export class MenuError extends Error {
-  status: number;
-  constructor(message: string, status = 400) {
-    super(message);
-    this.status = status;
-  }
-}
 
 /* ------------------------------------------------------------------ */
 /* Layout detection                                                    */
@@ -145,6 +138,11 @@ async function detectLayoutUncached(conn: Conn): Promise<LayoutResult> {
 
   const catCollection = ["categories", "menucategories"].find((n) => names.has(n));
   const itemCollection = ["menuitems"].find((n) => names.has(n));
+
+  if (!names.has("menuitems")) {
+    const driver = await detectDriverLayout(conn, names);
+    if (driver) return { ok: true, layout: driver };
+  }
 
   if (!itemCollection || !catCollection) {
     if (names.has("products")) {
@@ -217,6 +215,7 @@ async function detectLayoutUncached(conn: Conn): Promise<LayoutResult> {
   return {
     ok: true,
     layout: {
+      kind: "flat",
       catCollection,
       itemCollection,
       cat: catMap,
@@ -233,19 +232,12 @@ async function detectLayoutUncached(conn: Conn): Promise<LayoutResult> {
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-function str(v: unknown): string {
-  return typeof v === "string" ? v : "";
-}
-function num(v: unknown, fallback = 0): number {
-  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
-}
-
 function toObjectId(id: string, what: string): mongoose.Types.ObjectId {
   if (!ObjectId.isValid(id)) throw new MenuError(`${what} not found`, 404);
   return new ObjectId(id);
 }
 
-function categoryRef(layout: MenuLayout, categoryId: string) {
+function categoryRef(layout: FlatLayout, categoryId: string) {
   return layout.item.categoryAsObjectId ? toObjectId(categoryId, "Category") : categoryId;
 }
 
@@ -321,7 +313,7 @@ async function uniqueSlug(conn: Conn, collection: string, field: string, base: s
   return candidate;
 }
 
-function stamp(layout: MenuLayout, doc: Doc, creating: boolean) {
+function stamp(layout: FlatLayout, doc: Doc, creating: boolean) {
   const now = new Date();
   if (layout.hasTimestamps) {
     if (creating) doc.createdAt = now;
@@ -334,7 +326,7 @@ function stamp(layout: MenuLayout, doc: Doc, creating: boolean) {
 /* Read                                                                */
 /* ------------------------------------------------------------------ */
 
-export async function readMenu(conn: Conn, layout: MenuLayout) {
+async function flatReadMenu(conn: Conn, layout: FlatLayout) {
   const catDocs = (await conn.collection(layout.catCollection).find({}).toArray()) as Doc[];
   const itemDocs = (await conn.collection(layout.itemCollection).find({}).toArray()) as Doc[];
 
@@ -379,14 +371,7 @@ export async function readMenu(conn: Conn, layout: MenuLayout) {
 /* Categories                                                          */
 /* ------------------------------------------------------------------ */
 
-export type CategoryInput = {
-  name?: string;
-  description?: string;
-  sortOrder?: number;
-  isActive?: boolean;
-};
-
-export async function createCategory(conn: Conn, layout: MenuLayout, input: CategoryInput) {
+async function flatCreateCategory(conn: Conn, layout: FlatLayout, input: CategoryInput) {
   const name = input.name?.trim();
   if (!name) throw new MenuError("Category name is required.");
 
@@ -417,7 +402,7 @@ export async function createCategory(conn: Conn, layout: MenuLayout, input: Cate
   return String(res.insertedId);
 }
 
-export async function updateCategory(conn: Conn, layout: MenuLayout, id: string, input: CategoryInput) {
+async function flatUpdateCategory(conn: Conn, layout: FlatLayout, id: string, input: CategoryInput) {
   const col = conn.collection(layout.catCollection);
   const _id = toObjectId(id, "Category");
   const current = (await col.findOne({ _id })) as Doc | null;
@@ -441,7 +426,7 @@ export async function updateCategory(conn: Conn, layout: MenuLayout, id: string,
   await col.updateOne({ _id }, { $set });
 }
 
-export async function deleteCategory(conn: Conn, layout: MenuLayout, id: string) {
+async function flatDeleteCategory(conn: Conn, layout: FlatLayout, id: string) {
   const _id = toObjectId(id, "Category");
   const count = await conn
     .collection(layout.itemCollection)
@@ -460,32 +445,14 @@ export async function deleteCategory(conn: Conn, layout: MenuLayout, id: string)
 /* Items                                                               */
 /* ------------------------------------------------------------------ */
 
-export type ItemInput = {
-  name?: string;
-  description?: string;
-  price?: number;
-  categoryId?: string;
-  image?: string;
-  isAvailable?: boolean;
-  sortOrder?: number;
-  optionGroups?: OptionGroup[];
-};
-
-function validatePrice(price: number) {
-  if (!Number.isFinite(price) || price < 0 || price > 100000) {
-    throw new MenuError("Enter a valid price.");
-  }
-  return Math.round(price * 100) / 100;
-}
-
-async function assertCategoryExists(conn: Conn, layout: MenuLayout, categoryId: string) {
+async function assertCategoryExists(conn: Conn, layout: FlatLayout, categoryId: string) {
   const found = await conn
     .collection(layout.catCollection)
     .findOne({ _id: toObjectId(categoryId, "Category") }, { projection: { _id: 1 } });
   if (!found) throw new MenuError("Category not found", 404);
 }
 
-export async function createItem(conn: Conn, layout: MenuLayout, input: ItemInput) {
+async function flatCreateItem(conn: Conn, layout: FlatLayout, input: ItemInput) {
   const name = input.name?.trim();
   if (!name) throw new MenuError("Item name is required.");
   if (!input.categoryId) throw new MenuError("Choose a category.");
@@ -518,7 +485,7 @@ export async function createItem(conn: Conn, layout: MenuLayout, input: ItemInpu
   return String(res.insertedId);
 }
 
-export async function updateItem(conn: Conn, layout: MenuLayout, id: string, input: ItemInput) {
+async function flatUpdateItem(conn: Conn, layout: FlatLayout, id: string, input: ItemInput) {
   const col = conn.collection(layout.itemCollection);
   const _id = toObjectId(id, "Item");
   const current = (await col.findOne({ _id })) as Doc | null;
@@ -547,20 +514,53 @@ export async function updateItem(conn: Conn, layout: MenuLayout, id: string, inp
   await col.updateOne({ _id }, { $set });
 }
 
-export async function deleteItem(conn: Conn, layout: MenuLayout, id: string) {
+async function flatDeleteItem(conn: Conn, layout: FlatLayout, id: string) {
   const res = await conn.collection(layout.itemCollection).deleteOne({ _id: toObjectId(id, "Item") });
   if (res.deletedCount === 0) throw new MenuError("Item not found", 404);
 }
 
 /* ------------------------------------------------------------------ */
-/* Copy a category (with its items) between restaurants                */
+/* Public API: dispatch on the detected layout                         */
 /* ------------------------------------------------------------------ */
 
-export type CopyResult = {
-  categoryCreated: boolean;
-  itemsCreated: number;
-  itemsSkipped: number;
-};
+export function menuFeatures(layout: MenuLayout): MenuFeatures {
+  if (layout.kind !== "flat") return driverFeatures(layout);
+  return {
+    description: !!layout.item.description,
+    image: !!layout.item.image,
+    availability: !!layout.item.available,
+    categoryActive: !!layout.cat.active,
+    categoryDescription: !!layout.cat.description,
+    categorySort: !!layout.cat.sortOrder,
+    optionGroups: layout.item.optionsGrouped,
+  };
+}
+
+export async function readMenu(conn: Conn, layout: MenuLayout) {
+  return layout.kind === "flat" ? flatReadMenu(conn, layout) : driverRead(conn, layout);
+}
+export async function createCategory(conn: Conn, layout: MenuLayout, input: CategoryInput) {
+  return layout.kind === "flat" ? flatCreateCategory(conn, layout, input) : driverCreateCategory(conn, layout, input);
+}
+export async function updateCategory(conn: Conn, layout: MenuLayout, id: string, input: CategoryInput) {
+  return layout.kind === "flat" ? flatUpdateCategory(conn, layout, id, input) : driverUpdateCategory(conn, layout, id, input);
+}
+export async function deleteCategory(conn: Conn, layout: MenuLayout, id: string) {
+  return layout.kind === "flat" ? flatDeleteCategory(conn, layout, id) : driverDeleteCategory(conn, layout, id);
+}
+export async function createItem(conn: Conn, layout: MenuLayout, input: ItemInput) {
+  return layout.kind === "flat" ? flatCreateItem(conn, layout, input) : driverCreateItem(conn, layout, input);
+}
+export async function updateItem(conn: Conn, layout: MenuLayout, id: string, input: ItemInput) {
+  return layout.kind === "flat" ? flatUpdateItem(conn, layout, id, input) : driverUpdateItem(conn, layout, id, input);
+}
+export async function deleteItem(conn: Conn, layout: MenuLayout, id: string) {
+  return layout.kind === "flat" ? flatDeleteItem(conn, layout, id) : driverDeleteItem(conn, layout, id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Copy a category (with its items) between restaurants                */
+/* ------------------------------------------------------------------ */
 
 export async function copyCategory(
   source: { conn: Conn; layout: MenuLayout },
@@ -572,7 +572,7 @@ export async function copyCategory(
   if (!srcCat) throw new MenuError("Category not found", 404);
 
   const tgtMenu = await readMenu(target.conn, target.layout);
-  let tgtCat = tgtMenu.categories.find((c) => c.name.toLowerCase() === srcCat.name.toLowerCase());
+  const tgtCat = tgtMenu.categories.find((c) => c.name.toLowerCase() === srcCat.name.toLowerCase());
   let categoryCreated = false;
   let tgtCatId: string;
   if (tgtCat) {
@@ -584,13 +584,13 @@ export async function copyCategory(
       isActive: srcCat.isActive,
     });
     categoryCreated = true;
-    tgtCat = undefined;
   }
 
   const existingNames = new Set(
     tgtMenu.items.filter((i) => i.categoryId === tgtCatId).map((i) => i.name.toLowerCase())
   );
-  const sameOptionStyle = source.layout.item.optionsGrouped && target.layout.item.optionsGrouped;
+  const sameOptionStyle = menuFeatures(source.layout).optionGroups && menuFeatures(target.layout).optionGroups;
+  const copyAvailability = menuFeatures(target.layout).availability;
 
   let itemsCreated = 0;
   let itemsSkipped = 0;
@@ -604,7 +604,7 @@ export async function copyCategory(
       description: it.description,
       price: it.price,
       image: it.image,
-      isAvailable: it.isAvailable,
+      isAvailable: copyAvailability ? it.isAvailable : undefined,
       categoryId: tgtCatId,
       optionGroups: sameOptionStyle ? (it.optionGroups ?? []) : undefined,
     });

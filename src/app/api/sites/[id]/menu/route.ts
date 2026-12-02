@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { menuContext, menuErrorResponse } from "@/lib/menu/context";
-import { readMenu } from "@/lib/menu/adapter";
+import { menuFeatures, readMenu } from "@/lib/menu/adapter";
 
 export async function GET(
   _request: Request,
@@ -26,15 +26,7 @@ export async function GET(
       ...base,
       categories,
       items,
-      features: {
-        description: !!layout.item.description,
-        image: !!layout.item.image,
-        availability: !!layout.item.available,
-        categoryActive: !!layout.cat.active,
-        categoryDescription: !!layout.cat.description,
-        categorySort: !!layout.cat.sortOrder,
-        optionGroups: layout.item.optionsGrouped,
-      },
+      features: menuFeatures(layout),
     });
   } catch (err) {
     return menuErrorResponse(err);
