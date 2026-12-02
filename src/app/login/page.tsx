@@ -48,10 +48,11 @@ export default function LoginPage() {
     <AuthShell title="Sign in" subtitle="Enter your credentials to continue">
       <form onSubmit={onSubmit} className="space-y-5">
         <div>
-          <label className="text-xs font-medium tracking-wide text-gray-500">
+          <label htmlFor="login-email" className="text-xs font-medium tracking-wide text-gray-500">
             EMAIL ADDRESS
           </label>
           <input
+            id="login-email"
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -61,11 +62,12 @@ export default function LoginPage() {
           />
         </div>
         <div>
-          <label className="text-xs font-medium tracking-wide text-gray-500">
+          <label htmlFor="login-password" className="text-xs font-medium tracking-wide text-gray-500">
             PASSWORD
           </label>
           <div className="relative mt-1.5">
             <input
+              id="login-password"
               type={showPass ? "text" : "password"}
               value={password}
               onChange={(e) => setPassword(e.target.value)}

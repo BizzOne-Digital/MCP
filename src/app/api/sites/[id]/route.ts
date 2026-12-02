@@ -24,6 +24,29 @@ const patchSchema = z.object({
     .optional(),
 });
 
+export async function GET(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const g = await guard("openRestaurantDashboard");
+  if (g.error) return g.error;
+  const { id } = await context.params;
+  if (!mongoose.isValidObjectId(id)) {
+    return NextResponse.json({ error: "Restaurant not found" }, { status: 404 });
+  }
+  await connectMongoose();
+  const site = await getSiteModel().findById(id).lean();
+  if (!site) return NextResponse.json({ error: "Restaurant not found" }, { status: 404 });
+  return NextResponse.json({
+    site: {
+      _id: String(site._id),
+      name: site.name,
+      orderingEnabled: site.orderingEnabled !== false,
+      isArchived: !!site.isArchived,
+    },
+  });
+}
+
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }

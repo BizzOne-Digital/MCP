@@ -45,12 +45,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       .catch(() => undefined);
   }, []);
 
+  // A restaurant's own dashboard (/restaurants/<id>/...) gets its own full-screen layout.
+  const inRestaurant = /^\/restaurants\/[^/]+/.test(pathname);
+
   // Send people away from pages they have no permission for.
   useEffect(() => {
     if (!me) return;
+    if (inRestaurant) {
+      if (!can(me, "openRestaurantDashboard")) router.replace(homePathFor(me));
+      return;
+    }
     const current = nav.find((n) => pathname.startsWith(n.href));
     if (current && !allowed(me, current)) router.replace(homePathFor(me));
-  }, [me, pathname, router]);
+  }, [me, pathname, router, inRestaurant]);
 
   async function signOut() {
     await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
@@ -59,7 +66,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const current = nav.find((n) => pathname.startsWith(n.href));
-  const blocked = me && current && !allowed(me, current);
+  const blocked = inRestaurant
+    ? !!me && !can(me, "openRestaurantDashboard")
+    : !!me && !!current && !allowed(me, current);
+
+  if (inRestaurant) {
+    return (
+      <>
+        <PaidOrderNotifier />
+        {me && !blocked ? (
+          <MeContext.Provider value={me}>{children}</MeContext.Provider>
+        ) : null}
+      </>
+    );
+  }
 
   return (
     <div className="flex min-h-screen">

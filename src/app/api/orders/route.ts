@@ -6,7 +6,7 @@ import { getSiteModel } from "@/models/site";
 import { fetchAllPaidOrders } from "@/lib/orders";
 
 export async function GET(request: Request) {
-  const g = await guard("dashboard", "restaurantList");
+  const g = await guard("dashboard", "restaurantList", "openRestaurantDashboard");
   if (g.error) return g.error;
   const { searchParams } = new URL(request.url);
   const sinceParam = searchParams.get("since");

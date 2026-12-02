@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Archive, ArchiveRestore, Eye, LayoutDashboard, Plus, Search, X } from "lucide-react";
 import { CreateRestaurantModal } from "@/components/CreateRestaurantModal";
 import { usePrefs } from "@/lib/prefs";
@@ -32,12 +33,6 @@ type SiteOrder = {
   total: number;
 };
 
-// Restaurant admin panel. Override per restaurant (Details > Dashboard URL)
-// or globally with NEXT_PUBLIC_MERCHANT_BACKEND_URL.
-const DEFAULT_BACKEND_URL =
-  process.env.NEXT_PUBLIC_MERCHANT_BACKEND_URL ??
-  "https://order.merchant-orders.com/en/backend/manage-restaurant";
-
 function formatDate(value?: string) {
   if (!value) return "—";
   const d = new Date(value);
@@ -46,6 +41,7 @@ function formatDate(value?: string) {
 }
 
 export default function RestaurantsPage() {
+  const router = useRouter();
   const { money, dateTime } = usePrefs();
   const { can: allow, isAdmin } = useMe();
   const [sites, setSites] = useState<Site[]>([]);
@@ -53,15 +49,12 @@ export default function RestaurantsPage() {
   const [showArchived, setShowArchived] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [detailsId, setDetailsId] = useState("");
-  const [notice, setNotice] = useState("");
 
   const [credEmail, setCredEmail] = useState("");
   const [credPassword, setCredPassword] = useState("");
   const [currentEmail, setCurrentEmail] = useState<string | null>(null);
   const [currentPassword, setCurrentPassword] = useState<string | null>(null);
   const [credMsg, setCredMsg] = useState("");
-  const [urlDraft, setUrlDraft] = useState("");
-  const [urlMsg, setUrlMsg] = useState("");
   const [siteOrders, setSiteOrders] = useState<SiteOrder[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [liveDraft, setLiveDraft] = useState("");
@@ -132,11 +125,6 @@ export default function RestaurantsPage() {
   }, [detailsSite?.liveDate, detailsId]);
 
   useEffect(() => {
-    setUrlDraft(detailsSite?.dashboardUrl ?? "");
-    setUrlMsg("");
-  }, [detailsSite?.dashboardUrl, detailsId]);
-
-  useEffect(() => {
     const refresh = () => {
       if (detailsId) void loadSiteOrders(detailsId);
     };
@@ -180,32 +168,9 @@ export default function RestaurantsPage() {
     if (detailsId === site._id) setDetailsId("");
   }
 
-  // Opens the restaurant's own admin panel in a new tab. The tab is opened
-  // synchronously (so popup blockers allow it), then the admin password is
-  // copied so it can be pasted on the login screen.
-  async function openDashboard(site: Site) {
-    const url = site.dashboardUrl || DEFAULT_BACKEND_URL;
-    window.open(url, "_blank", "noopener,noreferrer");
-    setNotice("");
-    const creds = await loadCreds(site._id);
-    if (!creds?.currentEmail) {
-      setNotice(`Opened ${site.name}. No admin login is saved for this restaurant yet.`);
-      return;
-    }
-    let copied = false;
-    if (creds.currentPassword) {
-      try {
-        await navigator.clipboard.writeText(creds.currentPassword);
-        copied = true;
-      } catch {
-        copied = false;
-      }
-    }
-    setNotice(
-      `Opened ${site.name} dashboard. Login: ${creds.currentEmail}${
-        copied ? " (password copied to clipboard)" : creds.currentPassword ? "" : " (no password saved)"
-      }`
-    );
+  // Opens this restaurant's dashboard (menu manager) inside the MCP.
+  function openDashboard(site: Site) {
+    router.push(`/restaurants/${site._id}`);
   }
 
   async function updateCreds(e: React.FormEvent) {
@@ -234,12 +199,6 @@ export default function RestaurantsPage() {
     if (!detailsId) return;
     const ok = await patchSite(detailsId, { liveDate: clear ? "" : liveDraft });
     setLiveMsg(ok ? (clear ? "Marked as not live." : "Marked as live.") : "Could not update live status.");
-  }
-
-  async function saveUrl() {
-    if (!detailsId) return;
-    const ok = await patchSite(detailsId, { dashboardUrl: urlDraft.trim() });
-    setUrlMsg(ok ? "Saved." : "Enter a valid URL (https://...).");
   }
 
   const btn =
@@ -285,15 +244,6 @@ export default function RestaurantsPage() {
         </button>
         ) : null}
       </div>
-
-      {notice ? (
-        <div className="mb-4 flex items-start justify-between gap-3 rounded-lg bg-teal-50 px-4 py-3 text-sm text-teal-900">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice("")} aria-label="Dismiss">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      ) : null}
 
       <div className="overflow-x-auto rounded-xl border border-[var(--mo-border)] bg-white shadow-sm">
         <table className="w-full min-w-[900px] text-left text-sm">
@@ -469,7 +419,7 @@ export default function RestaurantsPage() {
             ) : null}
 
             {isAdmin ? (
-            <div className="grid gap-5 md:grid-cols-2">
+            <div className="grid gap-5">
               <section className="rounded-lg border border-gray-200 p-4">
                 <h3 className="text-sm font-medium">Admin login</h3>
                 <div className="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600">
@@ -502,28 +452,6 @@ export default function RestaurantsPage() {
                   </button>
                   {credMsg ? <p className="text-gray-500">{credMsg}</p> : null}
                 </form>
-              </section>
-
-              <section className="rounded-lg border border-gray-200 p-4">
-                <h3 className="text-sm font-medium">Dashboard URL</h3>
-                <p className="mt-1 text-xs text-gray-500">
-                  Where the Dashboard button opens for this restaurant. Leave empty to use the
-                  default admin panel.
-                </p>
-                <input
-                  value={urlDraft}
-                  onChange={(e) => setUrlDraft(e.target.value)}
-                  placeholder={DEFAULT_BACKEND_URL}
-                  className="mt-3 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={() => void saveUrl()}
-                  className="mt-3 w-full rounded-lg border border-gray-200 py-2 text-sm font-medium"
-                >
-                  Save URL
-                </button>
-                {urlMsg ? <p className="mt-2 text-xs text-gray-500">{urlMsg}</p> : null}
               </section>
             </div>
             ) : null}
